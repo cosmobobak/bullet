@@ -23,7 +23,15 @@ pub mod optimiser {
     pub type AdamWOptimiser = optimiser::adam::AdamW<ExecutionContext>;
     pub type RAdamOptimiser = radam::RAdam<ExecutionContext>;
     pub type RangerOptimiser = optimiser::ranger::Ranger<ExecutionContext>;
-    pub use optimiser::{Optimiser, adam::AdamWParams, ranger::RangerParams};
+    pub type LookaheadAdamWOptimiser = optimiser::ranger::LookaheadAdamW<ExecutionContext>;
+    pub type MuonOptimiser = optimiser::muon::Muon<ExecutionContext>;
+    pub type LookaheadMuonOptimiser = optimiser::ranger::LookaheadMuon<ExecutionContext>;
+    pub use optimiser::{
+        Optimiser,
+        adam::AdamWParams,
+        muon::{MuonMatrixParams, MuonParams},
+        ranger::{RangerLookaheadParams, RangerParams},
+    };
 
     pub trait OptimiserType: Default {
         type Optimiser: OptimiserState<ExecutionContext>;
@@ -45,6 +53,31 @@ pub mod optimiser {
     pub struct Ranger;
     impl OptimiserType for Ranger {
         type Optimiser = RangerOptimiser;
+    }
+
+    #[derive(Default)]
+    pub struct LookaheadAdamW;
+    impl OptimiserType for LookaheadAdamW {
+        type Optimiser = LookaheadAdamWOptimiser;
+    }
+
+    /// Muon (with auxiliary AdamW for non-matrix / excluded weights).
+    ///
+    /// ```ignore
+    /// use bullet_lib::nn::optimiser::MuonParams;
+    /// let exclude = MuonParams { use_muon: false, ..Default::default() };
+    /// trainer.optimiser.set_params_for_weight("l0w", exclude);
+    /// ```
+    #[derive(Default)]
+    pub struct Muon;
+    impl OptimiserType for Muon {
+        type Optimiser = MuonOptimiser;
+    }
+
+    #[derive(Default)]
+    pub struct LookaheadMuon;
+    impl OptimiserType for LookaheadMuon {
+        type Optimiser = LookaheadMuonOptimiser;
     }
 
     #[derive(Clone, Copy, Debug)]

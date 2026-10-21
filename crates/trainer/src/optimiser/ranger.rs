@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use bullet_compiler::{
     ir::IRError,
+    model::Shape,
     tensor::{DType, TType, TValue},
 };
 use bullet_gpu::{
@@ -15,6 +16,8 @@ use crate::optimiser::{OptimiserUpdateResult, OptimiserUpdateSync};
 
 use super::{
     OptimiserState,
+    adam::AdamW,
+    muon::Muon,
     radam::{RAdam, RAdamParams},
     utils,
     wrap::WrapOptimiser,
@@ -76,13 +79,14 @@ pub struct RangerLookahead<G: Gpu, S> {
 impl<G: Gpu, S: OptimiserState<G>> OptimiserState<G> for RangerLookahead<G, S> {
     type Params = RangerLookaheadParams<S::Params>;
 
-    fn new(device: &Arc<Device<G>>, size: usize, params: Self::Params) -> Result<Self, G::Error> {
+    fn new(device: &Arc<Device<G>>, shape: Shape, params: Self::Params) -> Result<Self, G::Error> {
+        let size = shape.size();
         Ok(Self {
             op: build_ranger_op(size, params.alpha, device.props()).unwrap().compile(device.clone())?,
             init_op: build_init_op(size, device.props()).unwrap().compile(device.clone())?,
             slow_params: Buffer::from_host(device, &TValue::F32(vec![0.0; size]))?,
             slow_initialised: false,
-            inner: S::new(device, size, params.inner.clone())?,
+            inner: S::new(device, shape, params.inner.clone())?,
             k: params.k,
             step: 0,
         })
@@ -202,3 +206,7 @@ impl From<RangerParams> for RangerLookaheadParams<RAdamParams> {
         }
     }
 }
+
+pub type LookaheadAdamW<G> = RangerLookahead<G, AdamW<G>>;
+
+pub type LookaheadMuon<G> = RangerLookahead<G, Muon<G>>;

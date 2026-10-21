@@ -1,6 +1,7 @@
 pub mod adam;
 pub mod clip;
 pub mod decay;
+pub mod muon;
 pub mod radam;
 pub mod ranger;
 pub mod utils;
@@ -13,9 +14,10 @@ use std::{
     sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
-use bullet_compiler::tensor::TValue;
+use bullet_compiler::{model::Shape, tensor::TValue};
 use bullet_gpu::{
     buffer::{Buffer, SyncOnValue},
+    function::Function,
     kernel::CompiledKernel,
     runtime::{Device, Gpu, Stream},
 };
@@ -24,12 +26,13 @@ use crate::model::{ModelDefinition, ModelWeights, TensorMap};
 
 pub struct OptimiserUpdateSync<'a, G: Gpu> {
     kernels: Vec<SyncOnValue<G, &'a CompiledKernel<G>>>,
+    functions: Vec<SyncOnValue<G, &'a Function<G>>>,
     copies: Vec<SyncOnValue<G, &'a TValue>>,
 }
 
 impl<'a, G: Gpu> Default for OptimiserUpdateSync<'a, G> {
     fn default() -> Self {
-        Self { kernels: Vec::new(), copies: Vec::new() }
+        Self { kernels: Vec::new(), functions: Vec::new(), copies: Vec::new() }
     }
 }
 
@@ -38,18 +41,27 @@ impl<'a, G: Gpu> OptimiserUpdateSync<'a, G> {
         self.kernels.push(val);
     }
 
+    pub fn push_function(&mut self, val: SyncOnValue<G, &'a Function<G>>) {
+        self.functions.push(val);
+    }
+
     pub fn push_copy(&mut self, val: SyncOnValue<G, &'a TValue>) {
         self.copies.push(val);
     }
 
     pub fn extend_by(&mut self, mut other: Self) {
         self.kernels.append(&mut other.kernels);
+        self.functions.append(&mut other.functions);
         self.copies.append(&mut other.copies);
     }
 
     pub fn sync(self) -> Result<(), G::Error> {
         for kernel in self.kernels {
             kernel.value()?;
+        }
+
+        for function in self.functions {
+            function.value()?;
         }
 
         for copy in self.copies {
@@ -65,7 +77,7 @@ type OptimiserUpdateResult<'a, G> = Result<OptimiserUpdateSync<'a, G>, <G as Gpu
 pub trait OptimiserState<G: Gpu>: Sized {
     type Params: Clone + Debug + Default;
 
-    fn new(device: &Arc<Device<G>>, size: usize, params: Self::Params) -> Result<Self, G::Error>;
+    fn new(device: &Arc<Device<G>>, shape: Shape, params: Self::Params) -> Result<Self, G::Error>;
 
     fn update<'a>(
         &'a mut self,
@@ -109,8 +121,7 @@ impl<G: Gpu, S: OptimiserState<G>> Optimiser<G, S> {
         let mut state = BTreeMap::new();
 
         for (id, value) in weights.iter() {
-            let size = value.values.size();
-            let single = S::new(&device, size, params.clone())?;
+            let single = S::new(&device, value.shape, params.clone())?;
             let old = state.insert(id.clone(), single);
             assert!(old.is_none());
         }
