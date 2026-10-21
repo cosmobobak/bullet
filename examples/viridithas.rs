@@ -7,7 +7,9 @@ use bullet_lib::{
     },
     nn::{
         ExecutionContext, InitSettings, ModelBuilder, ModelNode, Shape,
-        optimiser::{Optimiser, RangerOptimiser, RangerParams},
+        optimiser::{
+            AdamWParams, LookaheadMuonOptimiser, MuonMatrixParams, MuonParams, Optimiser, RangerLookaheadParams,
+        },
     },
     trainer::schedule::{
         lr::{self, LrScheduler},
@@ -28,7 +30,7 @@ use crate::tipp_inputs::TiPpInputs;
 
 mod tipp_inputs;
 
-const NET_ID: &str = "phoebe";
+const NET_ID: &str = "phoebe-muon";
 
 const CHECKPOINT_DIR: &str = "checkpoints";
 
@@ -98,49 +100,84 @@ const SUPERBATCHES_STAGE1: usize = 800;
 const SUPERBATCHES_STAGE2: usize = 200;
 
 /// Apply per-param optimiser hyperparameters.
-fn set_optimiser_params(optimiser: &mut Optimiser<ExecutionContext, RangerOptimiser>) {
-    type P = RangerParams;
-    let base = P {
-        // Typical is beta1 = 0.9, but that kinda sucked for us.
-        beta1: 0.99,
-        beta2: 0.999,
-        min_weight: -1.98,
-        max_weight: 1.98,
-        decay: 0.01,
+fn set_optimiser_params(optimiser: &mut Optimiser<ExecutionContext, LookaheadMuonOptimiser>) {
+    type P = RangerLookaheadParams<MuonParams>;
+    let base = || P {
+        inner: MuonParams {
+            // the feature transformer is much like an embedding, so stays on AdamW
+            use_muon: false,
+            buckets: 1,
+            muon: MuonMatrixParams { weight_decay: 0.01, ..Default::default() },
+            adam: AdamWParams {
+                decay: 0.01,
+                // Typical is beta1 = 0.9, but that kinda sucked for us.
+                beta1: 0.99,
+                beta2: 0.999,
+                min_weight: -1.98,
+                max_weight: 1.98,
+                lr_scale: 1.0,
+            },
+        },
         alpha: 0.5,
         k: 6,
-        lr_scale: 1.0,
     };
 
+    let clip = |min_weight: f32, max_weight: f32, params: P| {
+        let mut params = params;
+        (params.inner.adam.min_weight, params.inner.adam.max_weight) = (min_weight, max_weight);
+        (params.inner.muon.min_weight, params.inner.muon.max_weight) = (min_weight, max_weight);
+        params
+    };
+
+    let muon =
+        |buckets: usize, params: P| P { inner: MuonParams { use_muon: true, buckets, ..params.inner }, ..params };
+
+    let no_decay = |params: P| {
+        let mut params = params;
+        params.inner.adam.decay = 0.0;
+        params.inner.muon.weight_decay = 0.0;
+        params
+    };
+
+    // Muon has no per-weight learning rate, so this only affects weights trained with AdamW
     let μp = |fan_in: usize, params: P| {
         if !MUP {
             return params;
         }
+        let mut params = params;
         let lr_scale = REF_FAN_IN as f32 / fan_in as f32;
-        P { lr_scale, decay: params.decay / lr_scale, ..params }
+        params.inner.adam.lr_scale = lr_scale;
+        params.inner.adam.decay /= lr_scale;
+        params
     };
 
-    let groups: [(&[&str], P); 7] = [
-        (&["l0fac", "l0psqt"], P { min_weight: -0.99, max_weight: 0.99, ..base }),
-        (&["l0tippw"], P { min_weight: -TIPP_RANGE, max_weight: TIPP_RANGE, ..base }),
-        (&["l1w"], μp(L1, P { min_weight: -L1_RANGE, max_weight: L1_RANGE, ..base })),
-        (&["l0tippb"], base),
+    let groups: [(&[&str], P); 8] = [
+        (&["l0fac", "l0psqt"], clip(-0.99, 0.99, base())),
+        (&["l0tippw"], clip(-TIPP_RANGE, TIPP_RANGE, base())),
+        (&["l1w"], μp(L1, clip(-L1_RANGE, L1_RANGE, muon(NUM_OUTPUT_BUCKETS, base())))),
+        (&["l0tippb"], base()),
         // don't bother clipping the float layers
         (
             &[
                 // "l1n_g",
-                "l2up_xw", "l2up_fw", "l3xw", "l3fw",
-                // "l3wdl_xw",
+                "l2up_fw", "l3fw",
                 // "l3wdl_fw",
             ],
-            μp(D, P { min_weight: -128.0, max_weight: 128.0, ..base }),
+            μp(D, clip(-128.0, 128.0, muon(1, base()))),
+        ),
+        (
+            &[
+                "l2up_xw", "l3xw",
+                // "l3wdl_xw",
+            ],
+            μp(D, clip(-128.0, 128.0, muon(NUM_OUTPUT_BUCKETS, base()))),
         ),
         (
             &[
                 // "l2down_xw",
                 // "l2down_fw",
             ],
-            μp(D * PROJ, P { min_weight: -128.0, max_weight: 128.0, ..base }),
+            μp(D * PROJ, clip(-128.0, 128.0, muon(1, base()))),
         ),
         // and turn off weight decay for float biases
         (
@@ -153,14 +190,14 @@ fn set_optimiser_params(optimiser: &mut Optimiser<ExecutionContext, RangerOptimi
                 // "l3wdl_fb",
                 "l3xb", "l3fb",
             ],
-            P { min_weight: -128.0, max_weight: 128.0, decay: 0.0, ..base },
+            no_decay(clip(-128.0, 128.0, base())),
         ),
     ];
 
     let mut named = BTreeSet::new();
 
-    for (names, _) in groups {
-        for name in names {
+    for (names, _) in &groups {
+        for name in *names {
             assert!(named.insert(*name), "weight {name} is used in more than one group");
         }
     }
@@ -171,9 +208,9 @@ fn set_optimiser_params(optimiser: &mut Optimiser<ExecutionContext, RangerOptimi
     assert!(unnamed.is_empty(), "weights not set: {unnamed:?}");
     let unknown = named.difference(&all).copied().collect::<Vec<_>>();
     assert!(unknown.is_empty(), "weights not found: {unknown:?}");
-    for (names, params) in groups {
-        for name in names {
-            optimiser.set_params_for_weight(name, params);
+    for (names, params) in &groups {
+        for name in *names {
+            optimiser.set_params_for_weight(name, params.clone());
         }
     }
 }
@@ -332,7 +369,7 @@ fn main() {
 
     let mut evaluator = ModelEvaluator::new(&defn, device.clone()).unwrap();
     let mut optimiser =
-        Optimiser::<_, RangerOptimiser>::new(defn, weights, device.clone(), RangerParams::default()).unwrap();
+        Optimiser::<_, LookaheadMuonOptimiser>::new(defn, weights, device.clone(), Default::default()).unwrap();
 
     set_optimiser_params(&mut optimiser);
 
@@ -370,7 +407,7 @@ fn main() {
 
         train(
             &mut optimiser,
-            TrainingSchedule { steps, lr_schedule, log_rate: 128 },
+            TrainingSchedule { steps, lr_schedule, log_rate: 128, track_grad_norms: false },
             ReadMapLoader::new(dataloader.clone(), mapper, 4),
             |_, step, error| {
                 loss_sum += error;
