@@ -30,14 +30,14 @@ use crate::tipp_inputs::TiPpInputs;
 
 mod tipp_inputs;
 
-const NET_ID: &str = "phoebe-muon";
+const NET_ID: &str = "asteria";
 
 const CHECKPOINT_DIR: &str = "checkpoints";
 
 const SEED: u64 = 42;
 
 const L1: usize = 1024;
-const D: usize = 32;
+const D: usize = 64;
 const PROJ: usize = 1;
 const HEADS: usize = 1;
 
