@@ -107,7 +107,14 @@ fn set_optimiser_params(optimiser: &mut Optimiser<ExecutionContext, LookaheadMuo
             // the feature transformer is much like an embedding, so stays on AdamW
             use_muon: false,
             buckets: 1,
-            muon: MuonMatrixParams { weight_decay: 0.01, ..Default::default() },
+            muon: MuonMatrixParams {
+                weight_decay: 0.01,
+                momentum: 0.99,
+                normuon: Some(0.999),
+                ns_steps: 5,
+                min_weight: -1.98,
+                max_weight: 1.98,
+            },
             adam: AdamWParams {
                 decay: 0.01,
                 // Typical is beta1 = 0.9, but that kinda sucked for us.
