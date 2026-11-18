@@ -30,14 +30,14 @@ use crate::tipp_inputs::TiPpInputs;
 
 mod tipp_inputs;
 
-const NET_ID: &str = "asteria";
+const NET_ID: &str = "rose";
 
 const CHECKPOINT_DIR: &str = "checkpoints";
 
 const SEED: u64 = 42;
 
 const L1: usize = 1024;
-const D: usize = 64;
+const D: usize = 32;
 const PROJ: usize = 1;
 const HEADS: usize = 1;
 
@@ -136,8 +136,10 @@ fn set_optimiser_params(optimiser: &mut Optimiser<ExecutionContext, LookaheadMuo
         params
     };
 
-    let muon =
-        |buckets: usize, params: P| P { inner: MuonParams { use_muon: true, buckets, ..params.inner }, ..params };
+    let muon = |buckets: usize, params: P| {
+        // confusingly, setting use_muon = false
+        P { inner: MuonParams { use_muon: false, buckets, ..params.inner }, ..params }
+    };
 
     let no_decay = |params: P| {
         let mut params = params;
